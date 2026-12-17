@@ -325,6 +325,49 @@ async function buildMessage(env, opts) {
   return parts.join(" ");
 }
 
+/* ---------------- reminders ---------------- */
+
+function fmtWhen(ms, lang) {
+  try {
+    return new Intl.DateTimeFormat(lang === "te-IN" ? "te-IN" : "en-IN", {
+      timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short",
+      hour: "numeric", minute: "2-digit", hour12: true
+    }).format(new Date(ms));
+  } catch (e) { return ""; }
+}
+
+/* Runs every minute. Claims each reminder before sending it, so a reminder can
+   never go out twice. Anything more than two hours late is marked late. */
+async function runReminders(env) {
+  var now = Date.now();
+  var list = await env.KESTREL.list({ prefix: "rem:" });
+  var keys = (list && list.keys) || [];
+  for (var i = 0; i < keys.length; i++) {
+    var key = keys[i].name;
+    var raw = await env.KESTREL.get(key);
+    if (!raw) { continue; }
+    var r = null;
+    try { r = JSON.parse(raw); } catch (e) { r = null; }
+    if (!r || !r.at) { await env.KESTREL.delete(key); continue; }
+    if (r.sent) { await env.KESTREL.delete(key); continue; }
+    if (r.at > now) { continue; }
+    r.sent = true;
+    await env.KESTREL.put(key, JSON.stringify(r));
+    var late = (now - r.at) > 2 * 60 * 60 * 1000;
+    var text;
+    if (r.lang === "te-IN") {
+      text = (late ? "ఆలస్యమైన గుర్తు. " : "గుర్తు. ") + r.text;
+    } else if (late) {
+      text = "Late reminder, from " + fmtWhen(r.at, "en-IN") + ". " + r.text;
+    } else {
+      text = "Reminder. " + r.text;
+    }
+    var out = await sendTelegram(env, text);
+    await env.KESTREL.put("kestrel:last", new Date().toISOString() + " reminder " + out + " :: " + text.slice(0, 120));
+    await env.KESTREL.delete(key);
+  }
+}
+
 /* ---------------- telegram ---------------- */
 
 async function discoverChat(token) {
@@ -374,7 +417,14 @@ function clean(text) {
 
 export default {
   async scheduled(event, env, ctx) {
-    var morning = String(event.cron || "").trim() === "30 1 * * *";
+    var cron = String(event.cron || "").trim();
+    if (cron === "* * * * *") {
+      ctx.waitUntil((async function () {
+        try { await runReminders(env); } catch (e) { /* quiet */ }
+      })());
+      return;
+    }
+    var morning = cron === "30 1 * * *";
     ctx.waitUntil((async function () {
       try {
         var lang = (await env.KESTREL.get("kestrel:lang")) || "en-IN";
@@ -416,6 +466,38 @@ export default {
       if (city) { await env.KESTREL.put("kestrel:city", city); }
       return json({ saved: "city" });
     }
+    if (body && body.addReminder) {
+      var rem = body.addReminder || {};
+      var at = Number(rem.at);
+      var rtext = String(rem.text || "").slice(0, 300).trim();
+      if (!at || at < Date.now() - 60000 || !rtext) { return json({ error: "Bad reminder." }, 400); }
+      var id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+      await env.KESTREL.put("rem:" + id, JSON.stringify({
+        at: at, text: rtext, lang: LANG_NAME[rem.lang] ? rem.lang : "en-IN", sent: false, created: Date.now()
+      }));
+      return json({ id: id, at: at });
+    }
+
+    if (body && body.listReminders) {
+      var lr = await env.KESTREL.list({ prefix: "rem:" });
+      var lk = (lr && lr.keys) || [];
+      var out = [];
+      for (var ri = 0; ri < lk.length; ri++) {
+        var rv = await env.KESTREL.get(lk[ri].name);
+        if (!rv) { continue; }
+        try { var ro = JSON.parse(rv); if (ro && ro.at) { out.push({ at: ro.at, text: ro.text }); } } catch (e) {}
+      }
+      out.sort(function (a, b) { return a.at - b.at; });
+      return json({ reminders: out });
+    }
+
+    if (body && body.clearReminders) {
+      var cr = await env.KESTREL.list({ prefix: "rem:" });
+      var ck = (cr && cr.keys) || [];
+      for (var ci = 0; ci < ck.length; ci++) { await env.KESTREL.delete(ck[ci].name); }
+      return json({ cleared: ck.length });
+    }
+
     if (body && body.saveLang) {
       var lg = LANG_NAME[body.saveLang] ? body.saveLang : "en-IN";
       await env.KESTREL.put("kestrel:lang", lg);
