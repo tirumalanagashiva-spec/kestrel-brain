@@ -1,0 +1,10 @@
+name = "kestrel-brain"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Free Workers AI binding. No API key, no secret, nothing to leak.
+[ai]
+binding = "AI"
+
+[observability]
+enabled = true
