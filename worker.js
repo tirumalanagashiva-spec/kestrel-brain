@@ -418,7 +418,7 @@ function clean(text) {
 export default {
   async scheduled(event, env, ctx) {
     var cron = String(event.cron || "").trim();
-    if (cron === "* * * * *") {
+    if (cron !== "30 1 * * *" && cron !== "30 13 * * *") {
       ctx.waitUntil((async function () {
         try {
           await env.KESTREL.put("kestrel:beat", new Date().toISOString());
@@ -525,7 +525,8 @@ export default {
       var ptext = await buildMessage(env, { lang: plang, city: pcity, morning: body.preview === "morning" });
       var last = (await env.KESTREL.get("kestrel:last")) || "";
       var chatKnown = !!(await env.KESTREL.get("kestrel:chat"));
-      return json({ text: ptext, lang: plang, city: pcity, lastSend: last, chatKnown: chatKnown });
+      var beat = (await env.KESTREL.get("kestrel:beat")) || "";
+      return json({ text: ptext, lang: plang, city: pcity, lastSend: last, chatKnown: chatKnown, beat: beat });
     }
 
     /* The page's own headlines. */
