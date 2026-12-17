@@ -212,7 +212,10 @@ const LABEL = {
 };
 
 function cleanHeadline(h) {
-  var s = String(h || "").replace(/\s+/g, " ").trim();
+  var s = String(h || "")
+    .replace(/\s*\|\s*/g, ", ")
+    .replace(/\s*[\u2013\u2014]\s*/g, " to ")
+    .replace(/\s+/g, " ").trim();
   while (s.charAt(s.length - 1) === ".") { s = s.slice(0, -1); }
   return s;
 }
