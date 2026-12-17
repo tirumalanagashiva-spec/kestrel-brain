@@ -54,6 +54,42 @@ function json(body, status) {
   });
 }
 
+/* Headlines for the briefing. Google News RSS, no key, read here on the server
+   because a feed has no CORS headers for the page to read it directly. */
+const EDITION = {
+  "en-IN": "hl=en-IN&gl=IN&ceid=IN:en",
+  "te-IN": "hl=te-IN&gl=IN&ceid=IN:te",
+  "hi-IN": "hl=hi-IN&gl=IN&ceid=IN:hi"
+};
+
+function decode(s) {
+  return String(s || "")
+    .replace(/<!\[CDATA\[/g, "").replace(/\]\]>/g, "")
+    .replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ").trim();
+}
+
+async function headlines(lang) {
+  var q = EDITION[lang] || EDITION["en-IN"];
+  var res = await fetch("https://news.google.com/rss?" + q, {
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; kestrel-brain)" },
+    cf: { cacheTtl: 600, cacheEverything: true }
+  });
+  if (!res.ok) { throw new Error("feed " + res.status); }
+  var xml = await res.text();
+  var out = [];
+  var re = /<item>([\s\S]*?)<\/item>/g;
+  var m;
+  while ((m = re.exec(xml)) !== null && out.length < 6) {
+    var t = m[1].match(/<title>([\s\S]*?)<\/title>/);
+    if (!t) { continue; }
+    var title = decode(t[1]);
+    if (title.length > 12) { out.push(title.slice(0, 160)); }
+  }
+  return out;
+}
+
 function clean(text) {
   return String(text || "")
     .replace(/\*\*/g, "")
@@ -84,6 +120,18 @@ export default {
     var body;
     try { body = await request.json(); }
     catch (e) { return json({ error: "Send JSON." }, 400); }
+
+    /* The briefing's headline part. */
+    if (body && body.news) {
+      var nlang = LANG_NAME[body.lang] ? body.lang : "en-IN";
+      try {
+        var heads = await headlines(nlang);
+        if (!heads.length) { return json({ error: "No headlines came back." }, 502); }
+        return json({ headlines: heads.slice(0, 2), lang: nlang });
+      } catch (err) {
+        return json({ error: "The news feed could not be read." }, 502);
+      }
+    }
 
     var text = String((body && body.text) || "").trim().slice(0, MAX_TEXT);
     if (!text) { return json({ error: "Nothing to answer." }, 400); }
