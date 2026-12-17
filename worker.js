@@ -124,8 +124,11 @@ function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 function decode(s) {
   return String(s || "")
     .replace(/<!\[CDATA\[/g, "").replace(/\]\]>/g, "")
-    .replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&apos;/g, "'")
-    .replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&#x([0-9a-f]+);/gi, function (m, h) { try { return String.fromCodePoint(parseInt(h, 16)); } catch (e) { return " "; } })
+    .replace(/&#(\d+);/g, function (m, d) { try { return String.fromCodePoint(parseInt(d, 10)); } catch (e) { return " "; } })
+    .replace(/&nbsp;/g, " ").replace(/&hellip;/g, " ").replace(/&mdash;|&ndash;/g, " ")
+    .replace(/&lsquo;|&rsquo;|&apos;|&#39;/g, "'").replace(/&ldquo;|&rdquo;|&quot;/g, '"')
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
     .replace(/\s+/g, " ").trim();
 }
 
@@ -193,7 +196,7 @@ const VETO = {
     technology: /(కోర్టు|సుప్రీంకోర్టు|హైకోర్టు|తీర్పు|నిర్మాణ|వరద|వర్ష|తుఫాను|ఎన్నిక|మంత్రి|అసెంబ్లీ|పార్లమెంట్|హత్య|ప్రమాదం|క్రికెట్|సినిమా|నటుడు|పాట|దేవాలయ|పండుగ|పెళ్లి)/,
     business: /(క్రికెట్|సినిమా|నటుడు|హత్య|ప్రమాదం|వర్ష|తుఫాను|దేవాలయ|పండుగ)/,
     politics: /(క్రికెట్|సినిమా|నటుడు|వర్ష|తుఫాను|సెన్సెక్స్|నిఫ్టీ)/,
-    national: /(అమెరికా|కాలిఫోర్నియా|చైనా|రష్యా|ఉక్రెయిన్|ఇజ్రాయెల్|గాజా|హమాస్|ఇరాన్|పాకిస్తాన్|బంగ్లాదేశ్|శ్రీలంక|నేపాల్|ఆఫ్గానిస్తాన్|బ్రిటన్|లండన్|వాషింగ్టన్|టోక్యో|బీజింగ్|మాస్కో|ఆస్ట్రేలియా|కెనడా|జపాన్|జర్మనీ|ఫ్రాన్స్|సౌదీ|టర్కీ)/
+    national: /(అమెరికా|కాలిఫోర్నియా|చైనా|రష్యా|ఉక్రెయిన్|ఇజ్రాయెల్|గాజా|హమాస్|ఇరాన్|పాకిస్తాన్|బంగ్లాదేశ్|శ్రీలంక|నేపాల్|ఆఫ్గానిస్తాన్|బ్రిటన్|లండన్|వాషింగ్టన్|టోక్యో|బీజింగ్|మాస్కో|ఆస్ట్రేలియా|కెనడా|జపాన్|జర్మనీ|ఫ్రాన్స్|సౌదీ|టర్కీ|బ్రస్సెల్స్|పారిస్|బెర్లిన్|రోమ్|దుబాయ్|జెనీవా|స్విట్జర్లాండ్|యూరప్|ఐరోపా|అమెరికాలో|విదేశాల్లో|పర్యటన)/
   }
 };
 
@@ -221,14 +224,20 @@ async function oneSection(kind, lang) {
       for (var k = 0; k < items.length; k++) {
         if (fits(kind, items[k], lang)) { kept.push(items[k].title); }
       }
-      if (kept.length) { return { kind: kind, count: kept.length, lead: kept[0], errs: errs }; }
+      if (kept.length) {
+        var picks = [];
+        for (var p = 0; p < kept.length && picks.length < 2; p++) {
+          if (picks.indexOf(kept[p]) === -1) { picks.push(kept[p]); }
+        }
+        return { kind: kind, count: picks.length, lead: picks[0], leads: picks, errs: errs };
+      }
       errs.push(i + (items.length ? ":none-fit" : ":empty"));
     } catch (e) {
       errs.push(i + ":" + String((e && e.message) || e).slice(0, 50));
     }
     await sleep(300);
   }
-  return { kind: kind, count: 0, lead: "", errs: errs };
+  return { kind: kind, count: 0, lead: "", leads: [], errs: errs };
 }
 
 /* ---------------- weather ---------------- */
@@ -335,6 +344,20 @@ async function buildMessage(env, opts) {
     if (si < SECTIONS.length - 1) { await sleep(350); }
   }
 
+  /* The same story can sit in two feeds. Read it once, in the earlier section,
+     so the message never repeats a headline. */
+  var used = {};
+  for (var ui = 0; ui < sections.length; ui++) {
+    var keep = [];
+    for (var uj = 0; uj < (sections[ui].leads || []).length; uj++) {
+      var h = String(sections[ui].leads[uj]).toLowerCase();
+      if (!used[h]) { used[h] = true; keep.push(sections[ui].leads[uj]); }
+    }
+    sections[ui].leads = keep;
+    sections[ui].count = keep.length;
+    sections[ui].lead = keep[0] || "";
+  }
+
   if (lang === "te-IN") {
     parts.push(morning ? greetTe(istHour(now)) : greetTe(istHour(now)) + " ఇది వార్తల సారాంశం.");
     if (morning) {
@@ -354,9 +377,10 @@ async function buildMessage(env, opts) {
     for (var i = 0; i < sections.length; i++) {
       var s = sections[i];
       var label = LABEL["te-IN"][s.kind];
+      var labelIn = label.replace(/వార్తలు$/, "వార్తల్లో");
       if (!s.count) { parts.push(label + " రాలేదు."); }
-      else if (s.count > 1) { parts.push(label + "లో అనేక కథనాలు ఉన్నాయి. ప్రధాన కథనం " + cleanHeadline(s.lead) + "."); }
-      else { parts.push(label + "లో " + cleanHeadline(s.lead) + "."); }
+      else if (s.count > 1) { parts.push(labelIn + " ప్రధాన కథనాలు " + cleanHeadline(s.leads[0]) + ", మరియు " + cleanHeadline(s.leads[1]) + "."); }
+      else { parts.push(labelIn + " " + cleanHeadline(s.lead) + "."); }
     }
     return { text: parts.join(" "), sections: sections };
   }
@@ -379,7 +403,7 @@ async function buildMessage(env, opts) {
     var s2 = sections[j];
     var label2 = LABEL["en-IN"][s2.kind];
     if (!s2.count) { parts.push("The " + label2 + " did not come back."); }
-    else if (s2.count > 1) { parts.push("Several stories in " + label2 + ". The main one is " + cleanHeadline(s2.lead) + "."); }
+    else if (s2.count > 1) { parts.push("In " + label2 + ", the main stories are " + cleanHeadline(s2.leads[0]) + ", and " + cleanHeadline(s2.leads[1]) + "."); }
     else { parts.push("In " + label2 + ", " + cleanHeadline(s2.lead) + "."); }
   }
   return { text: parts.join(" "), sections: sections };
@@ -613,6 +637,7 @@ export default {
       if (!got.count) { return json({ error: "No headlines came back." }, 502); }
       var more = await oneSection("international", nlang);
       var list = [got.lead];
+      if (got.leads && got.leads[1]) { list.push(got.leads[1]); }
       if (more.count) { list.push(more.lead); }
       return json({ headlines: list, lang: nlang });
     }
