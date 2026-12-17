@@ -120,8 +120,7 @@ async function fetchFeed(url) {
     headers: {
       "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36",
       "Accept": "application/rss+xml, application/xml, text/xml, */*"
-    },
-    cf: { cacheTtl: 900, cacheEverything: true }
+    }
   });
   if (!res.ok) { throw new Error("feed " + res.status); }
   return readFeed(await res.text());
@@ -131,13 +130,17 @@ async function fetchFeed(url) {
    another section's story to fill a gap. */
 async function oneSection(kind, lang) {
   var tries = [googleUrl(kind, lang), bingUrl(kind)];
+  var errs = [];
   for (var i = 0; i < tries.length; i++) {
     try {
       var items = await fetchFeed(tries[i]);
-      if (items.length) { return { kind: kind, count: items.length, lead: items[0] }; }
-    } catch (e) { /* next source */ }
+      if (items.length) { return { kind: kind, count: items.length, lead: items[0], errs: errs }; }
+      errs.push(i + ":empty");
+    } catch (e) {
+      errs.push(i + ":" + String((e && e.message) || e).slice(0, 50));
+    }
   }
-  return { kind: kind, count: 0, lead: "" };
+  return { kind: kind, count: 0, lead: "", errs: errs };
 }
 
 /* ---------------- weather ---------------- */
@@ -372,7 +375,8 @@ export default {
       var plang = LANG_NAME[body.lang] ? body.lang : ((await env.KESTREL.get("kestrel:lang")) || "en-IN");
       var pcity = (await env.KESTREL.get("kestrel:city")) || "";
       var ptext = await buildMessage(env, { lang: plang, city: pcity, morning: body.preview === "morning" });
-      return json({ text: ptext, lang: plang, city: pcity });
+      var dbg = await Promise.all(SECTIONS.map(function (k) { return oneSection(k, plang); }));
+      return json({ text: ptext, lang: plang, city: pcity, debug: dbg.map(function (s) { return s.kind + "=" + s.count + " [" + (s.errs || []).join(",") + "]"; }) });
     }
 
     /* The page's own headlines. */
