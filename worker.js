@@ -169,12 +169,33 @@ const TOPIC = {
 };
 
 function fits(kind, item, lang) {
-  var set = TOPIC[lang === "te-IN" ? "te-IN" : "en-IN"];
-  var re = set[kind];
+  var key = lang === "te-IN" ? "te-IN" : "en-IN";
+  var re = TOPIC[key][kind];
   if (!re) { return true; }
-  var text = (item.title + " " + item.desc).slice(0, 600);
-  return re.test(text);
+  var title = String(item.title || "");
+  if (!re.test(title)) { return false; }
+  var veto = VETO[key][kind];
+  if (veto && veto.test(title)) { return false; }
+  return true;
 }
+
+/* Words that mean a story belongs to general news, not to the section it was
+   filed under. A technology slot that reads like a court order or a weather
+   report is worse than an empty slot, because he cannot glance at it. */
+const VETO = {
+  "en-IN": {
+    technology: /\b(court|supreme court|high court|judiciary|judgment|verdict|plea|petition|construction|floodplain|flood|landslide|rain|cyclone|drought|election|minister|assembly|parliament|murder|rape|accident|crash|cricket|film|actor|song|recipe|horoscope|devotee|temple|festival|wedding)\b/i,
+    business: /\b(cricket|film|actor|movie|song|murder|rape|accident|horoscope|recipe|devotee|temple|festival|weather|rain|cyclone)\b/i,
+    politics: /\b(cricket|film|actor|movie|song|horoscope|recipe|weather|rain|cyclone|sensex|nifty|stock market)\b/i,
+    national: /\b(united states|u\.s\.|america|american|california|china|chinese|russia|russian|ukraine|israel|gaza|hamas|iran|pakistan|bangladesh|sri lanka|nepal|afghanistan|britain|united kingdom|london|washington|tokyo|beijing|moscow|australia|canada|japan|germany|france|brazil|saudi|turkey|syria|lebanon|yemen)\b/i
+  },
+  "te-IN": {
+    technology: /(కోర్టు|సుప్రీంకోర్టు|హైకోర్టు|తీర్పు|నిర్మాణ|వరద|వర్ష|తుఫాను|ఎన్నిక|మంత్రి|అసెంబ్లీ|పార్లమెంట్|హత్య|ప్రమాదం|క్రికెట్|సినిమా|నటుడు|పాట|దేవాలయ|పండుగ|పెళ్లి)/,
+    business: /(క్రికెట్|సినిమా|నటుడు|హత్య|ప్రమాదం|వర్ష|తుఫాను|దేవాలయ|పండుగ)/,
+    politics: /(క్రికెట్|సినిమా|నటుడు|వర్ష|తుఫాను|సెన్సెక్స్|నిఫ్టీ)/,
+    national: /(అమెరికా|కాలిఫోర్నియా|చైనా|రష్యా|ఉక్రెయిన్|ఇజ్రాయెల్|గాజా|హమాస్|ఇరాన్|పాకిస్తాన్|బంగ్లాదేశ్|శ్రీలంక|నేపాల్|ఆఫ్గానిస్తాన్|బ్రిటన్|లండన్|వాషింగ్టన్|టోక్యో|బీజింగ్|మాస్కో|ఆస్ట్రేలియా|కెనడా|జపాన్|జర్మనీ|ఫ్రాన్స్|సౌదీ|టర్కీ)/
+  }
+};
 
 async function fetchFeed(url) {
   var res = await fetch(url, {
