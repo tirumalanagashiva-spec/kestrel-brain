@@ -32,6 +32,7 @@ function systemPrompt(lang) {
     "- You cannot open apps, send messages, make phone calls, or touch the phone. If asked, say so plainly in one sentence.",
     "- You do know what the page itself can do: tell the time and date, set timers, keep notes, open websites, search the web, give the weather, read a morning briefing, and do sums. Mention those when they fit.",
     "- If you are not sure of something, say you are not sure. Never invent facts, prices, dates, names or numbers.",
+    "- Never state the time, the date, the day of the week, or how long is left on a timer or a reminder. The page answers those itself, and you would be guessing. If asked, say the page answers that, and that they can ask it for the time or the date.",
     "- Never ask for passwords, card numbers, or other private details."
   ].join("\n");
 }
@@ -406,6 +407,22 @@ async function sendTelegram(env, text) {
 
 /* ---------------- the AI answer ---------------- */
 
+/* The model must never be the source of a clock time or a day. If its answer
+   contains one, the answer is refused and the page is pointed at instead. */
+const REFUSAL = {
+  "en-IN": "I do not give times, dates or days from the AI, because it can be wrong. This page answers those itself. Say, what is the time, or what is the date.",
+  "te-IN": "సమయం, తేదీ లేదా వారం రోజు గురించి నేను చెప్పను. అది తప్పు కావచ్చు. పేజీయే చెబుతుంది. టైమ్ ఏంటి అని అడగండి."
+};
+
+function mentionsClockOrDay(text) {
+  var t = String(text || "");
+  if (/\b\d{1,2}[:.]\d{2}\s*(am|pm|a\.m\.|p\.m\.)?/i.test(t)) { return true; }
+  if (/\b\d{1,2}\s*(am|pm)\b/i.test(t)) { return true; }
+  if (/\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(t)) { return true; }
+  if (/\b(today is|tomorrow is|yesterday was|the date is|the time is|it is now)\b/i.test(t)) { return true; }
+  return false;
+}
+
 function clean(text) {
   return String(text || "")
     .replace(/\*\*/g, "")
@@ -560,6 +577,9 @@ export default {
       var out = await env.AI.run(MODEL, { messages: messages, max_tokens: MAX_TOKENS, temperature: 0.4 });
       var answer = clean(out && (out.response || (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content)));
       if (!answer) { return json({ error: "The model returned nothing." }, 502); }
+      if (mentionsClockOrDay(answer)) {
+        return json({ answer: REFUSAL[lang] || REFUSAL["en-IN"], lang: lang, refused: "clock" });
+      }
       return json({ answer: answer, lang: lang });
     } catch (err) {
       var msg = String((err && err.message) || err || "");
