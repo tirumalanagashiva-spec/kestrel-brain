@@ -86,6 +86,7 @@ const SOURCES = {
       "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en"
     ],
     politics: [
+      "https://indianexpress.com/section/political-pulse/feed/",
       "https://news.google.com/rss/search?q=India+politics&hl=en-IN&gl=IN&ceid=IN:en"
     ]
   },
