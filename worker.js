@@ -12,13 +12,19 @@ const MAX_TOKENS = 400;
 
 const LANG_NAME = { "en-IN": "English", "te-IN": "Telugu", "hi-IN": "Hindi" };
 
+const LANG_RULE = {
+  "en-IN": "- Answer in English.",
+  "te-IN": "- Answer in Telugu, written in Telugu script (\u0c24\u0c46\u0c32\u0c41\u0c17\u0c41 \u0c32\u0c3f\u0c2a\u0c3f). Never answer in English.",
+  "hi-IN": "- Answer in Hindi, written in Devanagari script. Never answer in English."
+};
+
 function systemPrompt(lang) {
   var name = LANG_NAME[lang] || "English";
   return [
     "You are Voice Helper, a small assistant built into one web page.",
     "The person using you is blind. Every answer you give is read aloud by a screen reader.",
     "Rules:",
-    "- Answer in " + name + ".",
+    LANG_RULE[lang] || LANG_RULE["en-IN"],
     "- Be short. One to three sentences, under 60 words. This is spoken, not read.",
     "- Plain speech only: no markdown, no asterisks, no bullet lists, no headings, no emoji.",
     "- Do not read out web addresses unless you are asked for one.",
