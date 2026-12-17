@@ -59,40 +59,47 @@ function json(body, status) {
 
 const SECTIONS = ["local", "national", "international", "technology", "business", "politics"];
 
-const TOPIC = {
-  national: "NATION",
-  international: "WORLD",
-  technology: "TECHNOLOGY",
-  business: "BUSINESS"
-};
-
-const SEARCH_Q = {
-  local: "Hyderabad OR Telangana",
-  politics: "India politics"
-};
-
-const BING_Q = {
-  local: "Hyderabad Telangana",
-  national: "India",
-  international: "world news",
-  technology: "technology",
-  business: "business India",
-  politics: "India politics"
-};
-
-function googleUrl(kind, lang) {
-  var l = lang === "te-IN" ? "te-IN" : "en-IN";
-  var code = l === "te-IN" ? "te" : "en";
-  var q = "hl=" + l + "&gl=IN&ceid=IN:" + code;
-  if (SEARCH_Q[kind]) {
-    return "https://news.google.com/rss/search?q=" + encodeURIComponent(SEARCH_Q[kind]) + "&" + q;
+/* Each section has its own feeds, chosen because they really carry that scope:
+   The Hindu's Hyderabad city feed for local, its national, world, sci-tech and
+   business feeds, and a Google News search for politics. Google News is the
+   backup for the others. Nothing is relabelled to fill a gap. */
+const SOURCES = {
+  "en-IN": {
+    local: [
+      "https://www.thehindu.com/news/cities/Hyderabad/feeder/default.rss",
+      "https://news.google.com/rss/search?q=Hyderabad+OR+Telangana&hl=en-IN&gl=IN&ceid=IN:en"
+    ],
+    national: [
+      "https://www.thehindu.com/news/national/feeder/default.rss",
+      "https://news.google.com/rss/headlines/section/topic/NATION?hl=en-IN&gl=IN&ceid=IN:en"
+    ],
+    international: [
+      "https://www.thehindu.com/news/international/feeder/default.rss",
+      "https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-IN&gl=IN&ceid=IN:en"
+    ],
+    technology: [
+      "https://www.thehindu.com/sci-tech/feeder/default.rss",
+      "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en"
+    ],
+    business: [
+      "https://www.thehindu.com/business/feeder/default.rss",
+      "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en"
+    ],
+    politics: [
+      "https://news.google.com/rss/search?q=India+politics&hl=en-IN&gl=IN&ceid=IN:en"
+    ]
+  },
+  "te-IN": {
+    local: ["https://news.google.com/rss/search?q=Hyderabad+OR+Telangana&hl=te-IN&gl=IN&ceid=IN:te"],
+    national: ["https://news.google.com/rss/headlines/section/topic/NATION?hl=te-IN&gl=IN&ceid=IN:te"],
+    international: ["https://news.google.com/rss/headlines/section/topic/WORLD?hl=te-IN&gl=IN&ceid=IN:te"],
+    technology: ["https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=te-IN&gl=IN&ceid=IN:te"],
+    business: ["https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=te-IN&gl=IN&ceid=IN:te"],
+    politics: ["https://news.google.com/rss/search?q=India+politics&hl=te-IN&gl=IN&ceid=IN:te"]
   }
-  return "https://news.google.com/rss/headlines/section/topic/" + TOPIC[kind] + "?" + q;
-}
+};
 
-function bingUrl(kind) {
-  return "https://www.bing.com/news/search?q=" + encodeURIComponent(BING_Q[kind]) + "&format=rss";
-}
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
 function decode(s) {
   return String(s || "")
@@ -129,7 +136,8 @@ async function fetchFeed(url) {
 /* One section, its own feed. Google News first, Bing News second. Never borrow
    another section's story to fill a gap. */
 async function oneSection(kind, lang) {
-  var tries = [googleUrl(kind, lang), bingUrl(kind)];
+  var set = SOURCES[lang === "te-IN" ? "te-IN" : "en-IN"];
+  var tries = set[kind] || [];
   var errs = [];
   for (var i = 0; i < tries.length; i++) {
     try {
@@ -139,6 +147,7 @@ async function oneSection(kind, lang) {
     } catch (e) {
       errs.push(i + ":" + String((e && e.message) || e).slice(0, 50));
     }
+    await sleep(300);
   }
   return { kind: kind, count: 0, lead: "", errs: errs };
 }
@@ -222,7 +231,11 @@ async function buildMessage(env, opts) {
   var parts = [];
   var t = istParts(now);
 
-  var sections = await Promise.all(SECTIONS.map(function (k) { return oneSection(k, lang); }));
+  var sections = [];
+  for (var si = 0; si < SECTIONS.length; si++) {
+    sections.push(await oneSection(SECTIONS[si], lang));
+    if (si < SECTIONS.length - 1) { await sleep(350); }
+  }
 
   if (lang === "te-IN") {
     parts.push(morning ? "శుభోదయం." : "శుభ సాయంత్రం. ఇది వార్తల సారాంశం.");
@@ -375,8 +388,7 @@ export default {
       var plang = LANG_NAME[body.lang] ? body.lang : ((await env.KESTREL.get("kestrel:lang")) || "en-IN");
       var pcity = (await env.KESTREL.get("kestrel:city")) || "";
       var ptext = await buildMessage(env, { lang: plang, city: pcity, morning: body.preview === "morning" });
-      var dbg = await Promise.all(SECTIONS.map(function (k) { return oneSection(k, plang); }));
-      return json({ text: ptext, lang: plang, city: pcity, debug: dbg.map(function (s) { return s.kind + "=" + s.count + " [" + (s.errs || []).join(",") + "]"; }) });
+      return json({ text: ptext, lang: plang, city: pcity });
     }
 
     /* The page's own headlines. */
