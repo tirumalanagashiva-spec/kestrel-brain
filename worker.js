@@ -229,6 +229,22 @@ const LABEL = {
   }
 };
 
+function istHour(when) {
+  return parseInt(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", hour12: false }).format(when), 10);
+}
+
+function greetEn(h) {
+  if (h < 12) { return "Good morning."; }
+  if (h < 17) { return "Good afternoon."; }
+  return "Good evening.";
+}
+
+function greetTe(h) {
+  if (h < 12) { return "శుభోదయం."; }
+  if (h < 17) { return "శుభ మధ్యాహ్నం."; }
+  return "శుభ సాయంత్రం.";
+}
+
 function cleanHeadline(h) {
   var s = String(h || "")
     .replace(/\s*\|\s*/g, ", ")
@@ -260,7 +276,7 @@ async function buildMessage(env, opts) {
   }
 
   if (lang === "te-IN") {
-    parts.push(morning ? "శుభోదయం." : "శుభ సాయంత్రం. ఇది వార్తల సారాంశం.");
+    parts.push(morning ? greetTe(istHour(now)) : greetTe(istHour(now)) + " ఇది వార్తల సారాంశం.");
     if (morning) {
       parts.push("ఇప్పుడు " + t.time + ", " + t.dateTe + ".");
       try {
@@ -279,13 +295,13 @@ async function buildMessage(env, opts) {
       var s = sections[i];
       var label = LABEL["te-IN"][s.kind];
       if (!s.count) { parts.push(label + " రాలేదు."); }
-      else if (s.count > 1) { parts.push(label + "లో ఈరోజు అనేక కథనాలు ఉన్నాయి. ప్రధాన కథనం " + cleanHeadline(s.lead) + "."); }
+      else if (s.count > 1) { parts.push(label + "లో అనేక కథనాలు ఉన్నాయి. ప్రధాన కథనం " + cleanHeadline(s.lead) + "."); }
       else { parts.push(label + "లో " + cleanHeadline(s.lead) + "."); }
     }
     return parts.join(" ");
   }
 
-  parts.push(morning ? "Good morning." : "Good evening. Here is the news.");
+  parts.push(morning ? greetEn(istHour(now)) : greetEn(istHour(now)) + " Here is the news.");
   if (morning) {
     parts.push("It is " + t.time + " on " + t.dateEn + ".");
     try {
@@ -303,7 +319,7 @@ async function buildMessage(env, opts) {
     var s2 = sections[j];
     var label2 = LABEL["en-IN"][s2.kind];
     if (!s2.count) { parts.push("The " + label2 + " did not come back."); }
-    else if (s2.count > 1) { parts.push("In " + label2 + " there are several stories today. The main one is " + cleanHeadline(s2.lead) + "."); }
+    else if (s2.count > 1) { parts.push("Several stories in " + label2 + ". The main one is " + cleanHeadline(s2.lead) + "."); }
     else { parts.push("In " + label2 + ", " + cleanHeadline(s2.lead) + "."); }
   }
   return parts.join(" ");
@@ -364,7 +380,8 @@ export default {
         var lang = (await env.KESTREL.get("kestrel:lang")) || "en-IN";
         var city = (await env.KESTREL.get("kestrel:city")) || "";
         var text = await buildMessage(env, { lang: lang, city: city, morning: morning });
-        await sendTelegram(env, text);
+        var outcome = await sendTelegram(env, text);
+        await env.KESTREL.put("kestrel:last", new Date().toISOString() + " " + (morning ? "morning" : "evening") + " " + outcome);
       } catch (e) {
         /* Quiet. Never message him twice about a failure. */
       }
@@ -417,9 +434,11 @@ export default {
     /* Text of the scheduled message, for checking it without sending. */
     if (body && body.preview) {
       var plang = LANG_NAME[body.lang] ? body.lang : ((await env.KESTREL.get("kestrel:lang")) || "en-IN");
-      var pcity = (await env.KESTREL.get("kestrel:city")) || "";
+      var pcity = String(body.city || "") || ((await env.KESTREL.get("kestrel:city")) || "");
       var ptext = await buildMessage(env, { lang: plang, city: pcity, morning: body.preview === "morning" });
-      return json({ text: ptext, lang: plang, city: pcity });
+      var last = (await env.KESTREL.get("kestrel:last")) || "";
+      var chatKnown = !!(await env.KESTREL.get("kestrel:chat"));
+      return json({ text: ptext, lang: plang, city: pcity, lastSend: last, chatKnown: chatKnown });
     }
 
     /* The page's own headlines. */
