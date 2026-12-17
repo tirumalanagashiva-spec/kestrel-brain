@@ -133,13 +133,47 @@ function readFeed(xml) {
   var out = [];
   var re = /<item[\s>]([\s\S]*?)<\/item>/g;
   var m;
-  while ((m = re.exec(xml)) !== null && out.length < 8) {
+  while ((m = re.exec(xml)) !== null && out.length < 12) {
     var t = m[1].match(/<title>([\s\S]*?)<\/title>/);
     if (!t) { continue; }
     var title = decode(t[1]);
-    if (title.length > 12) { out.push(title.slice(0, 170)); }
+    if (title.length <= 12) { continue; }
+    var d = m[1].match(/<description>([\s\S]*?)<\/description>/);
+    var desc = d ? decode(d[1]).replace(/<[^>]*>/g, " ").slice(0, 400) : "";
+    out.push({ title: title.slice(0, 170), desc: desc });
   }
   return out;
+}
+
+/* A feed can drift: a general story lands in the technology feed and reads as
+   technology. Every candidate must carry a word from its own section before it
+   is used, and a section with nothing that fits stays empty and says so. A
+   wrong headline he cannot glance at is worse than an empty slot. */
+const TOPIC = {
+  "en-IN": {
+    local: /\b(hyderabad|secunderabad|cyberabad|telangana|rangareddy|medchal|sangareddy|warangal|nizamabad|karimnagar|khammam|nalgonda|mahabubnagar|adilabad|andhra|amaravati|vijayawada|visakhapatnam|guntur|tirupati|kurnool|ghmc|charminar|hussain sagar)\b/i,
+    national: /\b(india|indian|delhi|new delhi|parliament|lok sabha|rajya sabha|supreme court|high court|centre|central government|cbi|enforcement directorate|modi|bjp|congress|aap|dmk|tdp|ysrcp|brs|aimim|chief minister|governor|district|state government|police|railways|census|aadhaar|uidai|nrc)\b/i,
+    international: /\b(world|global|united states|u\.s\.|us president|america|american|china|chinese|russia|russian|ukraine|israel|gaza|hamas|iran|pakistan|bangladesh|sri lanka|nepal|afghanistan|europe|european union|africa|united nations|nato|trump|putin|xi jinping|britain|united kingdom|japan|australia|canada|brazil|saudi|turkey|syria|lebanon|yemen)\b/i,
+    technology: /\b(tech|technology|technologies|software|hardware|app|apps|artificial intelligence|\bai\b|chatgpt|openai|gemini|chip|chips|semiconductor|smartphone|iphone|android|ios|google|microsoft|apple|meta|amazon|nvidia|internet|broadband|telecom|5g|6g|cyber|hacking|hacker|malware|ransomware|data breach|privacy|social media|whatsapp|telegram|instagram|deepfake|crypto|cryptocurrency|bitcoin|blockchain|robot|robotics|drone|satellite|isro|nasa|space|rocket|quantum|computer|laptop|gadget|digital|online platform|electric vehicle|battery|solar|renewable|nuclear|fusion|researchers|scientists|telescope|genetic|gene|vaccine)\b/i,
+    business: /\b(market|markets|sensex|nifty|stock|stocks|share|shares|ipo|rupee|inflation|gdp|economy|economic|bank|banks|rbi|sebi|profit|revenue|earnings|company|firm|merger|acquisition|trade|exports|imports|tariff|tariffs|budget|tax|gst|investment|investors|fund|funding|loan|loans|interest rate|startup|msme|retail|sales|airline|oil price|gold price|corporate|manufacturing|factory|employment|jobs data)\b/i,
+    politics: /\b(election|elections|poll|polls|voting|vote|votes|voters|party|parties|bjp|congress|aap|dmk|tdp|ysrcp|brs|aimim|minister|ministers|chief minister|parliament|assembly|mla|mlas|mp|mps|cabinet|governor|coalition|opposition|campaign|by-election|rajya sabha|lok sabha|political|politician|resign|resignation|alliance|seat-sharing|electoral|manifesto|assembly session)\b/i
+  },
+  "te-IN": {
+    local: /(హైదరాబాద్|తెలంగాణ|సికింద్రాబాద్|సైబరాబాద్|రంగారెడ్డి|మేడ్చల్|వరంగల్|నిజామాబాద్|కరీంనగర్|ఖమ్మం|నల్గొండ|మహబూబ్నగర్|ఆదిలాబాద్|ఆంధ్ర|అమరావతి|విజయవాడ|విశాఖపట్నం|గుంటూరు|తిరుపతి|కర్నూలు|జీహెచ్ఎంసీ)/,
+    national: /(భారత్|భారత|భారతీయ|దేశీయ|ఢిల్లీ|పార్లమెంట్|లోక్‌సభ|రాజ్యసభ|సుప్రీంకోర్టు|హైకోర్టు|కేంద్ర|మోదీ|ప్రధాని|రాష్ట్రపతి|రాష్ట్ర ప్రభుత్వం|జిల్లా|పోలీస్|రైల్వే|సెన్సస్|ఆధార్)/,
+    international: /(ప్రపంచ|అంతర్జాతీయ|అమెరికా|చైనా|రష్యా|ఉక్రెయిన్|ఇజ్రాయెల్|గాజా|హమాస్|ఇరాన్|పాకిస్తాన్|బంగ్లాదేశ్|నేపాల్|శ్రీలంక|ఆఫ్గానిస్తాన్|యూరప్|ఐరోపా|ఐక్యరాజ్యసమితి|నాటో|ట్రంప్|పుతిన్|బ్రిటన్|జపాన్|ఆస్ట్రేలియా|కెనడా|సౌదీ|టర్కీ|సిరియా)/,
+    technology: /(టెక్|సాంకేతిక|టెక్నాలజీ|ఇంటర్నెట్|స్మార్ట్‌ఫోన్|మొబైల్|యాప్|యాప్స్|ఏఐ|ఆర్టిఫిషియల్ ఇంటెలిజెన్స్|చిప్|సెమీకండక్టర్|గూగుల్|మైక్రోసాఫ్ట్|ఆపిల్|ఐఫోన్|ఆండ్రాయిడ్|సైబర్|హ్యాకింగ్|మాల్‌వేర్|డేటా|డేటా లీక్|రోబో|ఉపగ్రహం|ఇస్రో|నాసా|అంతరిక్షం|కంప్యూటర్|ల్యాప్‌టాప్|5జీ|6జీ|డీప్‌ఫేక్|సోషల్ మీడియా|వాట్సాప్|ఇన్‌స్టాగ్రామ్|క్రిప్టో|బిట్‌కాయిన్|డిజిటల్|బ్యాటరీ|ఎలక్ట్రిక్ వాహన|పరిశోధకులు|శాస్త్రవేత్తలు|వ్యాక్సిన్)/,
+    business: /(మార్కెట్|మార్కెట్లు|సెన్సెక్స్|నిఫ్టీ|స్టాక్|షేర్|షేర్లు|రూపాయి|ద్రవ్యోల్బణం|జీడీపీ|ఆర్థిక|బ్యాంక్|బ్యాంకులు|ఆర్బీఐ|సెబీ|లాభం|ఆదాయం|కంపెనీ|సంస్థ|వ్యాపార|ఎగుమతి|దిగుమతి|సుంకం|బడ్జెట్|పన్ను|జీఎస్టీ|పెట్టుబడి|పెట్టుబడులు|రుణం|వడ్డీ రేటు|స్టార్టప్|ఐపీఓ|బంగారం ధర|చమురు ధర|ఉద్యోగ|తయారీ)/,
+    politics: /(ఎన్నిక|ఎన్నికలు|పోలింగ్|ఓటు|ఓట్లు|పార్టీ|పార్టీలు|బీజేపీ|కాంగ్రెస్|టీడీపీ|వైసీపీ|బీఆర్ఎస్|బీఆర్‌ఎస్|ఎంఐఎం|ఏఐఎంఐఎం|మంత్రి|మంత్రులు|ముఖ్యమంత్రి|పార్లమెంట్|అసెంబ్లీ|ఎమ్మెల్యే|ఎంపీ|కేబినెట్|గవర్నర్|ప్రతిపక్షం|ప్రచారం|రాజీనామా|కూటమి|రాజకీయ|పోటీ)/
+  }
+};
+
+function fits(kind, item, lang) {
+  var set = TOPIC[lang === "te-IN" ? "te-IN" : "en-IN"];
+  var re = set[kind];
+  if (!re) { return true; }
+  var text = (item.title + " " + item.desc).slice(0, 600);
+  return re.test(text);
 }
 
 async function fetchFeed(url) {
@@ -162,8 +196,12 @@ async function oneSection(kind, lang) {
   for (var i = 0; i < tries.length; i++) {
     try {
       var items = await fetchFeed(tries[i]);
-      if (items.length) { return { kind: kind, count: items.length, lead: items[0], errs: errs }; }
-      errs.push(i + ":empty");
+      var kept = [];
+      for (var k = 0; k < items.length; k++) {
+        if (fits(kind, items[k], lang)) { kept.push(items[k].title); }
+      }
+      if (kept.length) { return { kind: kind, count: kept.length, lead: kept[0], errs: errs }; }
+      errs.push(i + (items.length ? ":none-fit" : ":empty"));
     } catch (e) {
       errs.push(i + ":" + String((e && e.message) || e).slice(0, 50));
     }
@@ -299,7 +337,7 @@ async function buildMessage(env, opts) {
       else if (s.count > 1) { parts.push(label + "లో అనేక కథనాలు ఉన్నాయి. ప్రధాన కథనం " + cleanHeadline(s.lead) + "."); }
       else { parts.push(label + "లో " + cleanHeadline(s.lead) + "."); }
     }
-    return parts.join(" ");
+    return { text: parts.join(" "), sections: sections };
   }
 
   parts.push(morning ? greetEn(istHour(now)) : greetEn(istHour(now)) + " Here is the news.");
@@ -323,7 +361,7 @@ async function buildMessage(env, opts) {
     else if (s2.count > 1) { parts.push("Several stories in " + label2 + ". The main one is " + cleanHeadline(s2.lead) + "."); }
     else { parts.push("In " + label2 + ", " + cleanHeadline(s2.lead) + "."); }
   }
-  return parts.join(" ");
+  return { text: parts.join(" "), sections: sections };
 }
 
 /* ---------------- reminders ---------------- */
@@ -451,8 +489,8 @@ export default {
       try {
         var lang = (await env.KESTREL.get("kestrel:lang")) || "en-IN";
         var city = (await env.KESTREL.get("kestrel:city")) || "";
-        var text = await buildMessage(env, { lang: lang, city: city, morning: morning });
-        var outcome = await sendTelegram(env, text);
+        var built = await buildMessage(env, { lang: lang, city: city, morning: morning });
+        var outcome = await sendTelegram(env, built.text);
         await env.KESTREL.put("kestrel:last", new Date().toISOString() + " " + (morning ? "morning" : "evening") + " " + outcome);
       } catch (e) {
         /* Quiet. Never message him twice about a failure. */
@@ -530,20 +568,21 @@ export default {
     if (body && body.testSend) {
       var tlang = LANG_NAME[body.lang] ? body.lang : ((await env.KESTREL.get("kestrel:lang")) || "en-IN");
       var tcity = (await env.KESTREL.get("kestrel:city")) || "";
-      var ttext = await buildMessage(env, { lang: tlang, city: tcity, morning: body.testSend === "morning" });
-      var outcome = await sendTelegram(env, ttext);
-      return json({ result: outcome, text: ttext });
+      var tbuilt = await buildMessage(env, { lang: tlang, city: tcity, morning: body.testSend === "morning" });
+      var outcome = await sendTelegram(env, tbuilt.text);
+      return json({ result: outcome, text: tbuilt.text });
     }
 
     /* Text of the scheduled message, for checking it without sending. */
     if (body && body.preview) {
       var plang = LANG_NAME[body.lang] ? body.lang : ((await env.KESTREL.get("kestrel:lang")) || "en-IN");
       var pcity = String(body.city || "") || ((await env.KESTREL.get("kestrel:city")) || "");
-      var ptext = await buildMessage(env, { lang: plang, city: pcity, morning: body.preview === "morning" });
+      var pbuilt = await buildMessage(env, { lang: plang, city: pcity, morning: body.preview === "morning" });
       var last = (await env.KESTREL.get("kestrel:last")) || "";
       var chatKnown = !!(await env.KESTREL.get("kestrel:chat"));
       var beat = (await env.KESTREL.get("kestrel:beat")) || "";
-      return json({ text: ptext, lang: plang, city: pcity, lastSend: last, chatKnown: chatKnown, beat: beat });
+      var secs = (pbuilt.sections || []).map(function (s) { return { kind: s.kind, count: s.count, lead: s.lead, errs: s.errs }; });
+      return json({ text: pbuilt.text, sections: secs, lang: plang, city: pcity, lastSend: last, chatKnown: chatKnown, beat: beat });
     }
 
     /* The page's own headlines. */
