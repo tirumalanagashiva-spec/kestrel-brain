@@ -56,10 +56,23 @@ function json(body, status) {
 
 /* Headlines for the briefing. Google News RSS, no key, read here on the server
    because a feed has no CORS headers for the page to read it directly. */
-const EDITION = {
-  "en-IN": "hl=en-IN&gl=IN&ceid=IN:en",
-  "te-IN": "hl=te-IN&gl=IN&ceid=IN:te",
-  "hi-IN": "hl=hi-IN&gl=IN&ceid=IN:hi"
+const FEEDS = {
+  "en-IN": [
+    "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en",
+    "https://timesofindia.indiatimes.com/rssfeedstopstories.cms",
+    "https://feeds.feedburner.com/ndtvnews-top-stories",
+    "https://www.bing.com/news/search?q=india&format=rss"
+  ],
+  "te-IN": [
+    "https://news.google.com/rss?hl=te-IN&gl=IN&ceid=IN:te",
+    "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en",
+    "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"
+  ],
+  "hi-IN": [
+    "https://news.google.com/rss?hl=hi-IN&gl=IN&ceid=IN:hi",
+    "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en",
+    "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"
+  ]
 };
 
 function decode(s) {
@@ -70,16 +83,9 @@ function decode(s) {
     .replace(/\s+/g, " ").trim();
 }
 
-async function headlines(lang) {
-  var q = EDITION[lang] || EDITION["en-IN"];
-  var res = await fetch("https://news.google.com/rss?" + q, {
-    headers: { "User-Agent": "Mozilla/5.0 (compatible; kestrel-brain)" },
-    cf: { cacheTtl: 600, cacheEverything: true }
-  });
-  if (!res.ok) { throw new Error("feed " + res.status); }
-  var xml = await res.text();
+function readFeed(xml) {
   var out = [];
-  var re = /<item>([\s\S]*?)<\/item>/g;
+  var re = /<item[\s>]([\s\S]*?)<\/item>/g;
   var m;
   while ((m = re.exec(xml)) !== null && out.length < 6) {
     var t = m[1].match(/<title>([\s\S]*?)<\/title>/);
@@ -88,6 +94,30 @@ async function headlines(lang) {
     if (title.length > 12) { out.push(title.slice(0, 160)); }
   }
   return out;
+}
+
+async function headlines(lang) {
+  var list = FEEDS[lang] || FEEDS["en-IN"];
+  var tried = [];
+  for (var i = 0; i < list.length; i++) {
+    try {
+      var res = await fetch(list[i], {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36",
+          "Accept": "application/rss+xml, application/xml, text/xml, */*"
+        },
+        cf: { cacheTtl: 900, cacheEverything: true }
+      });
+      if (!res.ok) { tried.push(i + ":" + res.status); continue; }
+      var xml = await res.text();
+      var items = readFeed(xml);
+      if (items.length) { return { items: items, source: list[i], tried: tried }; }
+      tried.push(i + ":empty");
+    } catch (e) {
+      tried.push(i + ":" + String((e && e.message) || e).slice(0, 40));
+    }
+  }
+  return { items: [], source: "", tried: tried };
 }
 
 function clean(text) {
@@ -125,9 +155,11 @@ export default {
     if (body && body.news) {
       var nlang = LANG_NAME[body.lang] ? body.lang : "en-IN";
       try {
-        var heads = await headlines(nlang);
-        if (!heads.length) { return json({ error: "No headlines came back." }, 502); }
-        return json({ headlines: heads.slice(0, 2), lang: nlang });
+        var feed = await headlines(nlang);
+        if (!feed.items.length) {
+          return json({ error: "No headlines came back.", tried: feed.tried }, 502);
+        }
+        return json({ headlines: feed.items.slice(0, 2), lang: nlang, source: feed.source, tried: feed.tried });
       } catch (err) {
         return json({ error: "The news feed could not be read." }, 502);
       }
