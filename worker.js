@@ -458,35 +458,70 @@ function fmtWhen(ms, lang) {
   } catch (e) { return ""; }
 }
 
-/* Runs every minute. Claims each reminder before sending it, so a reminder can
-   never go out twice. Anything more than two hours late is marked late. */
+/* Reminders live in one key. A minute-by-minute check then costs one read and
+   nothing else. The old shape, one key per reminder, needed a list plus a read
+   per reminder on every tick, and the free tier counts lists and writes too:
+   at one write and one list a minute that was 1,440 of each a day against a
+   limit of 1,000. */
+const REM_KEY = "rem:all";
+
+async function ensureReminders(env) {
+  var raw = await env.KESTREL.get(REM_KEY);
+  if (raw !== null && raw !== undefined) {
+    try { var arr = JSON.parse(raw); return Array.isArray(arr) ? arr : []; } catch (e) { return []; }
+  }
+  /* First run after the change: fold the old per-reminder keys into one key,
+     once. From then on rem:all exists, even when it is empty. */
+  var kept = [];
+  try {
+    var list = await env.KESTREL.list({ prefix: "rem:" });
+    var keys = (list && list.keys) || [];
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].name === REM_KEY) { continue; }
+      var old = await env.KESTREL.get(keys[i].name);
+      if (old) {
+        try { var r = JSON.parse(old); if (r && r.at && !r.sent) { kept.push(r); } } catch (e) {}
+        try { await env.KESTREL.delete(keys[i].name); } catch (e) {}
+      }
+    }
+  } catch (e) {}
+  await env.KESTREL.put(REM_KEY, JSON.stringify(kept));
+  return kept;
+}
+
+async function writeReminders(env, arr) {
+  await env.KESTREL.put(REM_KEY, JSON.stringify(arr));
+}
+
+/* Runs every minute. Costs one read. It writes only when a reminder is due,
+   and the due ones are removed from the stored list before anything is sent,
+   so a reminder can never go out twice. More than two hours late is marked. */
 async function runReminders(env) {
   var now = Date.now();
-  var list = await env.KESTREL.list({ prefix: "rem:" });
-  var keys = (list && list.keys) || [];
-  for (var i = 0; i < keys.length; i++) {
-    var key = keys[i].name;
-    var raw = await env.KESTREL.get(key);
-    if (!raw) { continue; }
-    var r = null;
-    try { r = JSON.parse(raw); } catch (e) { r = null; }
-    if (!r || !r.at) { await env.KESTREL.delete(key); continue; }
-    if (r.sent) { await env.KESTREL.delete(key); continue; }
-    if (r.at > now) { continue; }
-    r.sent = true;
-    await env.KESTREL.put(key, JSON.stringify(r));
-    var late = (now - r.at) > 2 * 60 * 60 * 1000;
+  var arr = await ensureReminders(env);
+  if (!arr.length) { return; }
+  var due = [];
+  var keep = [];
+  for (var i = 0; i < arr.length; i++) {
+    var r = arr[i];
+    if (!r || !r.at) { continue; }
+    if (r.at > now) { keep.push(r); } else { due.push(r); }
+  }
+  if (!due.length) { return; }
+  await writeReminders(env, keep);
+  for (var d = 0; d < due.length; d++) {
+    var rd = due[d];
+    var late = (now - rd.at) > 2 * 60 * 60 * 1000;
     var text;
-    if (r.lang === "te-IN") {
-      text = (late ? "ఆలస్యమైన గుర్తు. " : "గుర్తు. ") + r.text;
+    if (rd.lang === "te-IN") {
+      text = (late ? "ఆలస్యమైన గుర్తు. " : "గుర్తు. ") + rd.text;
     } else if (late) {
-      text = "Late reminder, from " + fmtWhen(r.at, "en-IN") + ". " + r.text;
+      text = "Late reminder, from " + fmtWhen(rd.at, "en-IN") + ". " + rd.text;
     } else {
-      text = "Reminder. " + r.text;
+      text = "Reminder. " + rd.text;
     }
     var out = await sendTelegram(env, text);
     await env.KESTREL.put("kestrel:last", new Date().toISOString() + " reminder " + out + " :: " + text.slice(0, 120));
-    await env.KESTREL.delete(key);
   }
 }
 
@@ -559,10 +594,17 @@ export default {
     if (cron !== "30 1 * * *" && cron !== "30 13 * * *") {
       ctx.waitUntil((async function () {
         try {
-          await env.KESTREL.put("kestrel:beat", new Date().toISOString());
+          /* The beat is a liveness mark for me, not for him. Writing it every
+             minute was a write a minute all day. Once an hour is enough. */
+          var beat = await env.KESTREL.get("kestrel:beat");
+          var last = beat ? Date.parse(String(beat).slice(0, 24)) : 0;
+          if (!last || (Date.now() - last) > 55 * 60 * 1000) {
+            await env.KESTREL.put("kestrel:beat", new Date().toISOString());
+          }
           await runReminders(env);
         } catch (e) {
-          try { await env.KESTREL.put("kestrel:beat", new Date().toISOString() + " ERR " + String((e && e.message) || e).slice(0, 160)); } catch (e2) {}
+          /* Quiet on failure, and no write: a failing tick must not spend the
+             write budget it is trying to save. */
         }
       })());
       return;
@@ -615,30 +657,26 @@ export default {
       var rtext = String(rem.text || "").slice(0, 300).trim();
       if (!at || at < Date.now() - 60000 || !rtext) { return json({ error: "Bad reminder." }, 400); }
       var id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
-      await env.KESTREL.put("rem:" + id, JSON.stringify({
-        at: at, text: rtext, lang: LANG_NAME[rem.lang] ? rem.lang : "en-IN", sent: false, created: Date.now()
-      }));
+      var list0 = await ensureReminders(env);
+      list0.push({ id: id, at: at, text: rtext, lang: LANG_NAME[rem.lang] ? rem.lang : "en-IN", created: Date.now() });
+      await writeReminders(env, list0);
       return json({ id: id, at: at });
     }
 
     if (body && body.listReminders) {
-      var lr = await env.KESTREL.list({ prefix: "rem:" });
-      var lk = (lr && lr.keys) || [];
+      var lr = await ensureReminders(env);
       var out = [];
-      for (var ri = 0; ri < lk.length; ri++) {
-        var rv = await env.KESTREL.get(lk[ri].name);
-        if (!rv) { continue; }
-        try { var ro = JSON.parse(rv); if (ro && ro.at) { out.push({ at: ro.at, text: ro.text }); } } catch (e) {}
+      for (var ri = 0; ri < lr.length; ri++) {
+        if (lr[ri] && lr[ri].at) { out.push({ at: lr[ri].at, text: lr[ri].text }); }
       }
       out.sort(function (a, b) { return a.at - b.at; });
       return json({ reminders: out });
     }
 
     if (body && body.clearReminders) {
-      var cr = await env.KESTREL.list({ prefix: "rem:" });
-      var ck = (cr && cr.keys) || [];
-      for (var ci = 0; ci < ck.length; ci++) { await env.KESTREL.delete(ck[ci].name); }
-      return json({ cleared: ck.length });
+      var cr = await ensureReminders(env);
+      await writeReminders(env, []);
+      return json({ cleared: cr.length });
     }
 
     if (body && body.saveLang) {
