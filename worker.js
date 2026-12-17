@@ -1,8 +1,10 @@
 /* Kestrel brain.
-   A small proxy in front of a free Cloudflare Workers AI model.
-   The web page never holds a key. This Worker holds no secret either: it uses
-   the account's own Workers AI binding, so there is nothing to leak and
-   nothing to paste anywhere. It stops when the free daily allowance is used up. */
+   A small proxy in front of a free Cloudflare Workers AI model, plus the
+   briefing builder used by the scheduled Telegram messages.
+
+   The web page never holds a key. This Worker holds no key either: it uses the
+   account's own Workers AI binding. The only secrets it reads are the Telegram
+   bot token, which is set in the dashboard and never appears here. */
 
 const MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const ALLOW_ORIGIN = "https://tirumalanagashiva-spec.github.io";
@@ -19,7 +21,6 @@ const LANG_RULE = {
 };
 
 function systemPrompt(lang) {
-  var name = LANG_NAME[lang] || "English";
   return [
     "You are Voice Helper, a small assistant built into one web page.",
     "The person using you is blind. Every answer you give is read aloud by a screen reader.",
@@ -29,7 +30,7 @@ function systemPrompt(lang) {
     "- Plain speech only: no markdown, no asterisks, no bullet lists, no headings, no emoji.",
     "- Do not read out web addresses unless you are asked for one.",
     "- You cannot open apps, send messages, make phone calls, or touch the phone. If asked, say so plainly in one sentence.",
-    "- You do know what the page itself can do: tell the time and date, set timers, keep notes, open websites, search the web, give the weather, and do sums. Mention those when they fit.",
+    "- You do know what the page itself can do: tell the time and date, set timers, keep notes, open websites, search the web, give the weather, read a morning briefing, and do sums. Mention those when they fit.",
     "- If you are not sure of something, say you are not sure. Never invent facts, prices, dates, names or numbers.",
     "- Never ask for passwords, card numbers, or other private details."
   ].join("\n");
@@ -54,26 +55,44 @@ function json(body, status) {
   });
 }
 
-/* Headlines for the briefing. Google News RSS, no key, read here on the server
-   because a feed has no CORS headers for the page to read it directly. */
-const FEEDS = {
-  "en-IN": [
-    "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en",
-    "https://timesofindia.indiatimes.com/rssfeedstopstories.cms",
-    "https://feeds.feedburner.com/ndtvnews-top-stories",
-    "https://www.bing.com/news/search?q=india&format=rss"
-  ],
-  "te-IN": [
-    "https://news.google.com/rss?hl=te-IN&gl=IN&ceid=IN:te",
-    "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en",
-    "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"
-  ],
-  "hi-IN": [
-    "https://news.google.com/rss?hl=hi-IN&gl=IN&ceid=IN:hi",
-    "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en",
-    "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"
-  ]
+/* ---------------- headlines ---------------- */
+
+const SECTIONS = ["local", "national", "international", "technology", "business", "politics"];
+
+const TOPIC = {
+  national: "NATION",
+  international: "WORLD",
+  technology: "TECHNOLOGY",
+  business: "BUSINESS"
 };
+
+const SEARCH_Q = {
+  local: "Hyderabad OR Telangana",
+  politics: "India politics"
+};
+
+const BING_Q = {
+  local: "Hyderabad Telangana",
+  national: "India",
+  international: "world news",
+  technology: "technology",
+  business: "business India",
+  politics: "India politics"
+};
+
+function googleUrl(kind, lang) {
+  var l = lang === "te-IN" ? "te-IN" : "en-IN";
+  var code = l === "te-IN" ? "te" : "en";
+  var q = "hl=" + l + "&gl=IN&ceid=IN:" + code;
+  if (SEARCH_Q[kind]) {
+    return "https://news.google.com/rss/search?q=" + encodeURIComponent(SEARCH_Q[kind]) + "&" + q;
+  }
+  return "https://news.google.com/rss/headlines/section/topic/" + TOPIC[kind] + "?" + q;
+}
+
+function bingUrl(kind) {
+  return "https://www.bing.com/news/search?q=" + encodeURIComponent(BING_Q[kind]) + "&format=rss";
+}
 
 function decode(s) {
   return String(s || "")
@@ -87,38 +106,208 @@ function readFeed(xml) {
   var out = [];
   var re = /<item[\s>]([\s\S]*?)<\/item>/g;
   var m;
-  while ((m = re.exec(xml)) !== null && out.length < 6) {
+  while ((m = re.exec(xml)) !== null && out.length < 8) {
     var t = m[1].match(/<title>([\s\S]*?)<\/title>/);
     if (!t) { continue; }
     var title = decode(t[1]);
-    if (title.length > 12) { out.push(title.slice(0, 160)); }
+    if (title.length > 12) { out.push(title.slice(0, 170)); }
   }
   return out;
 }
 
-async function headlines(lang) {
-  var list = FEEDS[lang] || FEEDS["en-IN"];
-  var tried = [];
-  for (var i = 0; i < list.length; i++) {
+async function fetchFeed(url) {
+  var res = await fetch(url, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36",
+      "Accept": "application/rss+xml, application/xml, text/xml, */*"
+    },
+    cf: { cacheTtl: 900, cacheEverything: true }
+  });
+  if (!res.ok) { throw new Error("feed " + res.status); }
+  return readFeed(await res.text());
+}
+
+/* One section, its own feed. Google News first, Bing News second. Never borrow
+   another section's story to fill a gap. */
+async function oneSection(kind, lang) {
+  var tries = [googleUrl(kind, lang), bingUrl(kind)];
+  for (var i = 0; i < tries.length; i++) {
     try {
-      var res = await fetch(list[i], {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36",
-          "Accept": "application/rss+xml, application/xml, text/xml, */*"
-        },
-        cf: { cacheTtl: 900, cacheEverything: true }
-      });
-      if (!res.ok) { tried.push(i + ":" + res.status); continue; }
-      var xml = await res.text();
-      var items = readFeed(xml);
-      if (items.length) { return { items: items, source: list[i], tried: tried }; }
-      tried.push(i + ":empty");
+      var items = await fetchFeed(tries[i]);
+      if (items.length) { return { kind: kind, count: items.length, lead: items[0] }; }
+    } catch (e) { /* next source */ }
+  }
+  return { kind: kind, count: 0, lead: "" };
+}
+
+/* ---------------- weather ---------------- */
+
+const WMO_TE = [
+  [[0, 1], "ఆకాశం నిర్మలంగా ఉంది"],
+  [[2, 3], "ఆకాశం మేఘావృతమై ఉంది"],
+  [[45, 48], "పొగమంచు ఉంది"],
+  [[51, 57], "చినుకులు పడుతున్నాయి"],
+  [[61, 67], "వర్షం పడుతోంది"],
+  [[71, 77], "మంచు కురుస్తోంది"],
+  [[80, 82], "వర్షం పడుతోంది"],
+  [[85, 86], "మంచు కురుస్తోంది"],
+  [[95, 99], "ఉరుములతో వర్షం పడుతోంది"]
+];
+
+const WMO_EN = {
+  0: "a clear sky", 1: "mainly clear skies", 2: "partly cloudy skies", 3: "cloudy skies",
+  45: "fog", 48: "freezing fog",
+  51: "light drizzle", 53: "drizzle", 55: "heavy drizzle",
+  61: "light rain", 63: "rain", 65: "heavy rain",
+  71: "light snow", 73: "snow", 75: "heavy snow",
+  80: "light rain showers", 81: "rain showers", 82: "heavy rain showers",
+  95: "a thunderstorm", 96: "a thunderstorm with hail", 99: "a thunderstorm with heavy hail"
+};
+
+function teCondition(code) {
+  for (var i = 0; i < WMO_TE.length; i++) {
+    var r = WMO_TE[i][0];
+    if (code >= r[0] && code <= r[1]) { return WMO_TE[i][1]; }
+  }
+  return "";
+}
+
+async function weatherNow(city) {
+  if (!city) { return null; }
+  var g = await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" + encodeURIComponent(city));
+  var gj = await g.json();
+  var p = gj && gj.results && gj.results[0];
+  if (!p) { throw new Error("no such city"); }
+  var w = await fetch("https://api.open-meteo.com/v1/forecast?latitude=" + p.latitude + "&longitude=" + p.longitude + "&current=temperature_2m,weather_code&timezone=auto");
+  var wj = await w.json();
+  var c = wj && wj.current;
+  if (!c) { throw new Error("no weather"); }
+  return { place: p.name, temp: Math.round(c.temperature_2m), code: c.weather_code };
+}
+
+/* ---------------- the message ---------------- */
+
+const LABEL = {
+  "en-IN": {
+    local: "local news", national: "national news", international: "international news",
+    technology: "technology news", business: "business news", politics: "politics"
+  },
+  "te-IN": {
+    local: "స్థానిక వార్తలు", national: "దేశీయ వార్తలు", international: "అంతర్జాతీయ వార్తలు",
+    technology: "సాంకేతిక వార్తలు", business: "వ్యాపార వార్తలు", politics: "రాజకీయ వార్తలు"
+  }
+};
+
+function cleanHeadline(h) {
+  var s = String(h || "").replace(/\s+/g, " ").trim();
+  while (s.charAt(s.length - 1) === ".") { s = s.slice(0, -1); }
+  return s;
+}
+
+function istParts(when) {
+  var tz = "Asia/Kolkata";
+  var time = new Intl.DateTimeFormat("en-IN", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true }).format(when);
+  var dateEn = new Intl.DateTimeFormat("en-IN", { timeZone: tz, weekday: "long", day: "numeric", month: "long" }).format(when);
+  var dateTe = new Intl.DateTimeFormat("te-IN", { timeZone: tz, weekday: "long", day: "numeric", month: "long" }).format(when);
+  return { time: time, dateEn: dateEn, dateTe: dateTe };
+}
+
+async function buildMessage(env, opts) {
+  var lang = opts.lang === "te-IN" ? "te-IN" : "en-IN";
+  var morning = !!opts.morning;
+  var now = opts.now || new Date();
+  var parts = [];
+  var t = istParts(now);
+
+  var sections = await Promise.all(SECTIONS.map(function (k) { return oneSection(k, lang); }));
+
+  if (lang === "te-IN") {
+    parts.push(morning ? "శుభోదయం." : "శుభ సాయంత్రం. ఇది వార్తల సారాంశం.");
+    if (morning) {
+      parts.push("ఇప్పుడు " + t.time + ", " + t.dateTe + ".");
+      try {
+        var w = await weatherNow(opts.city);
+        if (w) {
+          var cond = teCondition(w.code);
+          parts.push(w.place + "లో ఇప్పుడు " + w.temp + " డిగ్రీల సెల్సియస్ ఉంది." + (cond ? " " + cond + "." : ""));
+        } else {
+          parts.push("మీ నగరం తెలియదు. ఒకసారి చెప్పండి: మై సిటీ ఈజ్ హైదరాబాద్.");
+        }
+      } catch (e) {
+        parts.push("వాతావరణం రాలేదు.");
+      }
+    }
+    for (var i = 0; i < sections.length; i++) {
+      var s = sections[i];
+      var label = LABEL["te-IN"][s.kind];
+      if (!s.count) { parts.push(label + " రాలేదు."); }
+      else if (s.count > 1) { parts.push(label + "లో ఈరోజు అనేక కథనాలు ఉన్నాయి. ప్రధాన కథనం " + cleanHeadline(s.lead) + "."); }
+      else { parts.push(label + "లో " + cleanHeadline(s.lead) + "."); }
+    }
+    return parts.join(" ");
+  }
+
+  parts.push(morning ? "Good morning." : "Good evening. Here is the news.");
+  if (morning) {
+    parts.push("It is " + t.time + " on " + t.dateEn + ".");
+    try {
+      var w2 = await weatherNow(opts.city);
+      if (w2) {
+        parts.push("In " + w2.place + " it is " + w2.temp + " degrees Celsius, with " + (WMO_EN[w2.code] || "unsettled weather") + ".");
+      } else {
+        parts.push("I do not know your city yet.");
+      }
     } catch (e) {
-      tried.push(i + ":" + String((e && e.message) || e).slice(0, 40));
+      parts.push("The weather did not come back.");
     }
   }
-  return { items: [], source: "", tried: tried };
+  for (var j = 0; j < sections.length; j++) {
+    var s2 = sections[j];
+    var label2 = LABEL["en-IN"][s2.kind];
+    if (!s2.count) { parts.push("The " + label2 + " did not come back."); }
+    else if (s2.count > 1) { parts.push("In " + label2 + " there are several stories today. The main one is " + cleanHeadline(s2.lead) + "."); }
+    else { parts.push("In " + label2 + ", " + cleanHeadline(s2.lead) + "."); }
+  }
+  return parts.join(" ");
 }
+
+/* ---------------- telegram ---------------- */
+
+async function discoverChat(token) {
+  var res = await fetch("https://api.telegram.org/bot" + token + "/getUpdates?limit=10&allowed_updates=%5B%22message%22%5D");
+  if (!res.ok) { return ""; }
+  var data = await res.json();
+  var list = (data && data.result) || [];
+  for (var i = list.length - 1; i >= 0; i--) {
+    var chat = list[i] && list[i].message && list[i].message.chat;
+    if (chat && chat.id) { return String(chat.id); }
+  }
+  return "";
+}
+
+/* One attempt. No retries, no second message. */
+async function sendTelegram(env, text) {
+  var token = env.TELEGRAM_BOT_TOKEN;
+  if (!token) { return "no token"; }
+  var chat = await env.KESTREL.get("kestrel:chat");
+  if (!chat) {
+    chat = await discoverChat(token);
+    if (!chat) { return "no chat yet"; }
+    await env.KESTREL.put("kestrel:chat", chat);
+  }
+  try {
+    var res = await fetch("https://api.telegram.org/bot" + token + "/sendMessage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chat, text: text, disable_web_page_preview: true })
+    });
+    return res.ok ? "sent" : "failed " + res.status;
+  } catch (e) {
+    return "failed";
+  }
+}
+
+/* ---------------- the AI answer ---------------- */
 
 function clean(text) {
   return String(text || "")
@@ -130,6 +319,20 @@ function clean(text) {
 }
 
 export default {
+  async scheduled(event, env, ctx) {
+    var morning = String(event.cron || "").trim() === "30 1 * * *";
+    ctx.waitUntil((async function () {
+      try {
+        var lang = (await env.KESTREL.get("kestrel:lang")) || "en-IN";
+        var city = (await env.KESTREL.get("kestrel:city")) || "";
+        var text = await buildMessage(env, { lang: lang, city: city, morning: morning });
+        await sendTelegram(env, text);
+      } catch (e) {
+        /* Quiet. Never message him twice about a failure. */
+      }
+    })());
+  },
+
   async fetch(request, env) {
     var origin = request.headers.get("Origin") || "";
 
@@ -151,18 +354,36 @@ export default {
     try { body = await request.json(); }
     catch (e) { return json({ error: "Send JSON." }, 400); }
 
-    /* The briefing's headline part. */
+    /* The page remembers the city and language here, so the scheduled message
+       knows them without the page being open. */
+    if (body && body.saveCity) {
+      var city = String(body.saveCity).slice(0, 60).trim();
+      if (city) { await env.KESTREL.put("kestrel:city", city); }
+      return json({ saved: "city" });
+    }
+    if (body && body.saveLang) {
+      var lg = LANG_NAME[body.saveLang] ? body.saveLang : "en-IN";
+      await env.KESTREL.put("kestrel:lang", lg);
+      return json({ saved: "lang", lang: lg });
+    }
+
+    /* Text of the scheduled message, for checking it without sending. */
+    if (body && body.preview) {
+      var plang = LANG_NAME[body.lang] ? body.lang : ((await env.KESTREL.get("kestrel:lang")) || "en-IN");
+      var pcity = (await env.KESTREL.get("kestrel:city")) || "";
+      var ptext = await buildMessage(env, { lang: plang, city: pcity, morning: body.preview === "morning" });
+      return json({ text: ptext, lang: plang, city: pcity });
+    }
+
+    /* The page's own headlines. */
     if (body && body.news) {
       var nlang = LANG_NAME[body.lang] ? body.lang : "en-IN";
-      try {
-        var feed = await headlines(nlang);
-        if (!feed.items.length) {
-          return json({ error: "No headlines came back.", tried: feed.tried }, 502);
-        }
-        return json({ headlines: feed.items.slice(0, 2), lang: nlang, source: feed.source, tried: feed.tried });
-      } catch (err) {
-        return json({ error: "The news feed could not be read." }, 502);
-      }
+      var got = await oneSection("national", nlang);
+      if (!got.count) { return json({ error: "No headlines came back." }, 502); }
+      var more = await oneSection("international", nlang);
+      var list = [got.lead];
+      if (more.count) { list.push(more.lead); }
+      return json({ headlines: list, lang: nlang });
     }
 
     var text = String((body && body.text) || "").trim().slice(0, MAX_TEXT);
@@ -182,11 +403,7 @@ export default {
     messages.push({ role: "user", content: text });
 
     try {
-      var out = await env.AI.run(MODEL, {
-        messages: messages,
-        max_tokens: MAX_TOKENS,
-        temperature: 0.4
-      });
+      var out = await env.AI.run(MODEL, { messages: messages, max_tokens: MAX_TOKENS, temperature: 0.4 });
       var answer = clean(out && (out.response || (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content)));
       if (!answer) { return json({ error: "The model returned nothing." }, 502); }
       return json({ answer: answer, lang: lang });
