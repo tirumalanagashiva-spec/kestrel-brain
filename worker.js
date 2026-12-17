@@ -91,12 +91,30 @@ const SOURCES = {
     ]
   },
   "te-IN": {
-    local: ["https://news.google.com/rss/search?q=Hyderabad+OR+Telangana&hl=te-IN&gl=IN&ceid=IN:te"],
-    national: ["https://news.google.com/rss/headlines/section/topic/NATION?hl=te-IN&gl=IN&ceid=IN:te"],
-    international: ["https://news.google.com/rss/headlines/section/topic/WORLD?hl=te-IN&gl=IN&ceid=IN:te"],
-    technology: ["https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=te-IN&gl=IN&ceid=IN:te"],
-    business: ["https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=te-IN&gl=IN&ceid=IN:te"],
-    politics: ["https://news.google.com/rss/search?q=India+politics&hl=te-IN&gl=IN&ceid=IN:te"]
+    local: [
+      "https://telugu.abplive.com/telangana/feed",
+      "https://news.google.com/rss/search?q=Hyderabad+OR+Telangana&hl=te-IN&gl=IN&ceid=IN:te"
+    ],
+    national: [
+      "https://telugu.abplive.com/news/india/feed",
+      "https://news.google.com/rss/headlines/section/topic/NATION?hl=te-IN&gl=IN&ceid=IN:te"
+    ],
+    international: [
+      "https://telugu.abplive.com/news/world/feed",
+      "https://news.google.com/rss/headlines/section/topic/WORLD?hl=te-IN&gl=IN&ceid=IN:te"
+    ],
+    technology: [
+      "https://telugu.abplive.com/tech/feed",
+      "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=te-IN&gl=IN&ceid=IN:te"
+    ],
+    business: [
+      "https://telugu.abplive.com/business/feed",
+      "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=te-IN&gl=IN&ceid=IN:te"
+    ],
+    politics: [
+      "https://telugu.abplive.com/politics/feed",
+      "https://news.google.com/rss/search?q=India+politics&hl=te-IN&gl=IN&ceid=IN:te"
+    ]
   }
 };
 
@@ -214,7 +232,7 @@ const LABEL = {
 function cleanHeadline(h) {
   var s = String(h || "")
     .replace(/\s*\|\s*/g, ", ")
-    .replace(/\s*[\u2013\u2014]\s*/g, " to ")
+    .replace(/\s*[\u2013\u2014]\s*/g, " ")
     .replace(/\s+/g, " ").trim();
   while (s.charAt(s.length - 1) === ".") { s = s.slice(0, -1); }
   return s;
@@ -385,6 +403,15 @@ export default {
       var lg = LANG_NAME[body.saveLang] ? body.saveLang : "en-IN";
       await env.KESTREL.put("kestrel:lang", lg);
       return json({ saved: "lang", lang: lg });
+    }
+
+    /* One real send, on demand, so he does not have to wait for 7 AM. */
+    if (body && body.testSend) {
+      var tlang = LANG_NAME[body.lang] ? body.lang : ((await env.KESTREL.get("kestrel:lang")) || "en-IN");
+      var tcity = (await env.KESTREL.get("kestrel:city")) || "";
+      var ttext = await buildMessage(env, { lang: tlang, city: tcity, morning: body.testSend === "morning" });
+      var outcome = await sendTelegram(env, ttext);
+      return json({ result: outcome, text: ttext });
     }
 
     /* Text of the scheduled message, for checking it without sending. */
