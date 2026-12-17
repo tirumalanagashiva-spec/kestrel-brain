@@ -132,10 +132,21 @@ function decode(s) {
     .replace(/\s+/g, " ").trim();
 }
 
-function readFeed(xml) {
+function publisherFor(url) {
+  try {
+    var h = new URL(url).hostname.toLowerCase();
+    if (h.indexOf("thehindu") > -1) { return "The Hindu"; }
+    if (h.indexOf("indianexpress") > -1) { return "The Indian Express"; }
+    if (h.indexOf("abplive") > -1) { return "ABP Desam"; }
+  } catch (e) {}
+  return "";
+}
+
+function readFeed(xml, url) {
   var out = [];
   var re = /<item[\s>]([\s\S]*?)<\/item>/g;
   var m;
+  var feedPub = publisherFor(url);
   while ((m = re.exec(xml)) !== null && out.length < 12) {
     var t = m[1].match(/<title>([\s\S]*?)<\/title>/);
     if (!t) { continue; }
@@ -143,7 +154,9 @@ function readFeed(xml) {
     if (title.length <= 12) { continue; }
     var d = m[1].match(/<description>([\s\S]*?)<\/description>/);
     var desc = d ? decode(d[1]).replace(/<[^>]*>/g, " ").slice(0, 400) : "";
-    out.push({ title: title.slice(0, 170), desc: desc });
+    var src = m[1].match(/<source[^>]*>([\s\S]*?)<\/source>/);
+    var pub = src ? decode(src[1]).slice(0, 60) : feedPub;
+    out.push({ title: title.slice(0, 170), desc: desc, pub: pub });
   }
   return out;
 }
@@ -208,7 +221,7 @@ async function fetchFeed(url) {
     }
   });
   if (!res.ok) { throw new Error("feed " + res.status); }
-  return readFeed(await res.text());
+  return readFeed(await res.text(), url);
 }
 
 /* One section, its own feed. Google News first, Bing News second. Never borrow
@@ -222,12 +235,14 @@ async function oneSection(kind, lang) {
       var items = await fetchFeed(tries[i]);
       var kept = [];
       for (var k = 0; k < items.length; k++) {
-        if (fits(kind, items[k], lang)) { kept.push(items[k].title); }
+        if (fits(kind, items[k], lang)) { kept.push({ t: items[k].title, p: items[k].pub || "" }); }
       }
       if (kept.length) {
         var picks = [];
+        var seen = {};
         for (var p = 0; p < kept.length && picks.length < 2; p++) {
-          if (picks.indexOf(kept[p]) === -1) { picks.push(kept[p]); }
+          var key = kept[p].t.toLowerCase();
+          if (!seen[key]) { seen[key] = true; picks.push(kept[p]); }
         }
         return { kind: kind, count: picks.length, lead: picks[0], leads: picks, errs: errs };
       }
@@ -237,7 +252,7 @@ async function oneSection(kind, lang) {
     }
     await sleep(300);
   }
-  return { kind: kind, count: 0, lead: "", leads: [], errs: errs };
+  return { kind: kind, count: 0, lead: null, leads: [], errs: errs };
 }
 
 /* ---------------- weather ---------------- */
@@ -272,17 +287,25 @@ function teCondition(code) {
   return "";
 }
 
-async function weatherNow(city) {
+async function weatherNow(city, forecast) {
   if (!city) { return null; }
   var g = await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" + encodeURIComponent(city));
   var gj = await g.json();
   var p = gj && gj.results && gj.results[0];
   if (!p) { throw new Error("no such city"); }
-  var w = await fetch("https://api.open-meteo.com/v1/forecast?latitude=" + p.latitude + "&longitude=" + p.longitude + "&current=temperature_2m,weather_code&timezone=auto");
+  var base = "https://api.open-meteo.com/v1/forecast?latitude=" + p.latitude + "&longitude=" + p.longitude + "&timezone=auto";
+  if (forecast) {
+    var f = await fetch(base + "&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=1");
+    var fj = await f.json();
+    var dd = fj && fj.daily;
+    if (!dd || !dd.temperature_2m_max || !dd.temperature_2m_max.length) { throw new Error("no forecast"); }
+    return { place: p.name, high: Math.round(dd.temperature_2m_max[0]), low: Math.round(dd.temperature_2m_min[0]), code: dd.weather_code[0], forecast: true };
+  }
+  var w = await fetch(base + "&current=temperature_2m,weather_code");
   var wj = await w.json();
   var c = wj && wj.current;
   if (!c) { throw new Error("no weather"); }
-  return { place: p.name, temp: Math.round(c.temperature_2m), code: c.weather_code };
+  return { place: p.name, temp: Math.round(c.temperature_2m), code: c.weather_code, forecast: false };
 }
 
 /* ---------------- the message ---------------- */
@@ -319,8 +342,23 @@ function cleanHeadline(h) {
     .replace(/\s*\|\s*/g, ", ")
     .replace(/\s*[\u2013\u2014]\s*/g, " ")
     .replace(/\s+/g, " ").trim();
-  while (s.charAt(s.length - 1) === ".") { s = s.slice(0, -1); }
+  while (s.charAt(s.length - 1) === "." || s.charAt(s.length - 1) === "!") { s = s.slice(0, -1); }
   return s;
+}
+
+/* One story, one sentence. The headline keeps its own words, and the publisher
+   goes in its own short sentence so a comma inside a headline can never sound
+   like a second story. */
+function storyEn(item) {
+  var h = cleanHeadline(item && item.t);
+  if (item && item.p) { return h + ". That is from " + item.p; }
+  return h;
+}
+
+function storyTe(item) {
+  var h = cleanHeadline(item && item.t);
+  if (item && item.p) { return h + ". ఇది " + item.p + " నుంచి"; }
+  return h;
 }
 
 function istParts(when) {
@@ -350,12 +388,12 @@ async function buildMessage(env, opts) {
   for (var ui = 0; ui < sections.length; ui++) {
     var keep = [];
     for (var uj = 0; uj < (sections[ui].leads || []).length; uj++) {
-      var h = String(sections[ui].leads[uj]).toLowerCase();
+      var h = String(sections[ui].leads[uj].t).toLowerCase();
       if (!used[h]) { used[h] = true; keep.push(sections[ui].leads[uj]); }
     }
     sections[ui].leads = keep;
     sections[ui].count = keep.length;
-    sections[ui].lead = keep[0] || "";
+    sections[ui].lead = keep[0] || null;
   }
 
   if (lang === "te-IN") {
@@ -363,10 +401,10 @@ async function buildMessage(env, opts) {
     if (morning) {
       parts.push("ఇప్పుడు " + t.time + ", " + t.dateTe + ".");
       try {
-        var w = await weatherNow(opts.city);
+        var w = await weatherNow(opts.city, true);
         if (w) {
-          var cond = teCondition(w.code);
-          parts.push(w.place + "లో ఇప్పుడు " + w.temp + " డిగ్రీల సెల్సియస్ ఉంది." + (cond ? " " + cond + "." : ""));
+          var cond = teCondition(w.code).replace(/ఉంది$/, "ఉంటుంది");
+          parts.push(w.place + "లో ఈరోజు గరిష్ఠంగా " + w.high + ", కనిష్ఠంగా " + w.low + " డిగ్రీల సెల్సియస్ ఉంటుంది." + (cond ? " " + cond + "." : ""));
         } else {
           parts.push("మీ నగరం తెలియదు. ఒకసారి చెప్పండి: మై సిటీ ఈజ్ హైదరాబాద్.");
         }
@@ -379,8 +417,8 @@ async function buildMessage(env, opts) {
       var label = LABEL["te-IN"][s.kind];
       var labelIn = label.replace(/వార్తలు$/, "వార్తల్లో");
       if (!s.count) { parts.push(label + " రాలేదు."); }
-      else if (s.count > 1) { parts.push(labelIn + " ప్రధాన కథనాలు " + cleanHeadline(s.leads[0]) + ", మరియు " + cleanHeadline(s.leads[1]) + "."); }
-      else { parts.push(labelIn + " " + cleanHeadline(s.lead) + "."); }
+      else if (s.count > 1) { parts.push(labelIn + " రెండు ప్రధాన కథనాలు. మొదటిది " + storyTe(s.leads[0]) + ". రెండవది " + storyTe(s.leads[1]) + "."); }
+      else { parts.push(labelIn + " ఒక ప్రధాన కథనం. " + storyTe(s.lead) + "."); }
     }
     return { text: parts.join(" "), sections: sections };
   }
@@ -389,9 +427,9 @@ async function buildMessage(env, opts) {
   if (morning) {
     parts.push("It is " + t.time + " on " + t.dateEn + ".");
     try {
-      var w2 = await weatherNow(opts.city);
+      var w2 = await weatherNow(opts.city, true);
       if (w2) {
-        parts.push("In " + w2.place + " it is " + w2.temp + " degrees Celsius, with " + (WMO_EN[w2.code] || "unsettled weather") + ".");
+        parts.push("In " + w2.place + " today the forecast is a high of " + w2.high + " and a low of " + w2.low + " degrees Celsius, with " + (WMO_EN[w2.code] || "unsettled weather") + ".");
       } else {
         parts.push("I do not know your city yet.");
       }
@@ -403,8 +441,8 @@ async function buildMessage(env, opts) {
     var s2 = sections[j];
     var label2 = LABEL["en-IN"][s2.kind];
     if (!s2.count) { parts.push("The " + label2 + " did not come back."); }
-    else if (s2.count > 1) { parts.push("In " + label2 + ", the main stories are " + cleanHeadline(s2.leads[0]) + ", and " + cleanHeadline(s2.leads[1]) + "."); }
-    else { parts.push("In " + label2 + ", " + cleanHeadline(s2.lead) + "."); }
+    else if (s2.count > 1) { parts.push("In " + label2 + ", two main stories. The first is " + storyEn(s2.leads[0]) + ". The second is " + storyEn(s2.leads[1]) + "."); }
+    else { parts.push("In " + label2 + ", one main story. " + storyEn(s2.lead) + "."); }
   }
   return { text: parts.join(" "), sections: sections };
 }
@@ -636,9 +674,9 @@ export default {
       var got = await oneSection("national", nlang);
       if (!got.count) { return json({ error: "No headlines came back." }, 502); }
       var more = await oneSection("international", nlang);
-      var list = [got.lead];
-      if (got.leads && got.leads[1]) { list.push(got.leads[1]); }
-      if (more.count) { list.push(more.lead); }
+      var list = [];
+      for (var gi = 0; gi < got.leads.length; gi++) { list.push(got.leads[gi].t); }
+      if (more.count && more.leads[0]) { list.push(more.leads[0].t); }
       return json({ headlines: list, lang: nlang });
     }
 
