@@ -420,7 +420,12 @@ export default {
     var cron = String(event.cron || "").trim();
     if (cron === "* * * * *") {
       ctx.waitUntil((async function () {
-        try { await runReminders(env); } catch (e) { /* quiet */ }
+        try {
+          await env.KESTREL.put("kestrel:beat", new Date().toISOString());
+          await runReminders(env);
+        } catch (e) {
+          try { await env.KESTREL.put("kestrel:beat", new Date().toISOString() + " ERR " + String((e && e.message) || e).slice(0, 160)); } catch (e2) {}
+        }
       })());
       return;
     }
